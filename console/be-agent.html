@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wisal · You are the caller</title>
+<!-- Practice mode: you play the agent, the AI plays the customer (scripts/be_the_agent.py).
+     Listen mode (#...&listen=1): an AI-vs-AI test call; you only listen (scripts/listen_call.py). -->
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f5f3ef,#111317);--card:light-dark(#fff,#1b1e24);--ink:light-dark(#17191d,#ecebe7);
+--mute:light-dark(#5f646c,#9da2ab);--line:light-dark(#dedad3,#2d3139);--acc:light-dark(#c8102e,#ff5a6e);--ok:light-dark(#1d7a46,#5fd18f)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.7 system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif}
+main{max-width:860px;margin:0 auto;padding:20px 16px 60px}h1{font-size:24px;margin:0 0 4px}.sub{color:var(--mute);margin:0 0 18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;margin:0 0 14px}
+.card h2{font-size:15px;margin:0 0 8px;color:var(--mute);font-weight:600}
+button{font:inherit;font-weight:700;border:0;border-radius:12px;padding:14px 22px;cursor:pointer;min-height:48px}
+#go{background:var(--acc);color:#fff;width:100%;font-size:19px}#hang,#mute{background:var(--line);color:var(--ink)}
+.row{display:flex;gap:10px;flex-wrap:wrap}.row button{flex:1}
+#status{font-weight:700}#status.live{color:var(--ok)}
+.say{font-size:19px;line-height:1.9;margin:6px 0;padding:10px 12px;border-inline-start:4px solid var(--acc);background:light-dark(#fff6f7,#24171a);border-radius:8px}
+ol{margin:6px 0;padding-inline-start:22px}li{margin:4px 0}
+.turn{margin:8px 0;padding:8px 12px;border-radius:10px;max-width:85%}.turn small{display:block;color:var(--mute);font-size:12px}
+.agent{background:light-dark(#e8f0ff,#18243b);margin-inline-start:auto}.person{background:light-dark(#f0ede6,#262a31)}
+.muted{color:var(--mute)}
+</style>
+</head>
+<body>
+<main>
+  <h1>أنت المتصل، والذكاء الاصطناعي هو العميل</h1>
+  <p class="sub">You are the caller; the AI plays the customer. Use headphones so the customer does not hear itself.</p>
+
+  <div class="card">
+    <div id="pre"><button id="go">ابدأ المكالمة · Start the call</button>
+      <p class="muted" style="margin:8px 0 0">The browser will ask for your microphone: allow it. The customer picks up and says «ألو».</p></div>
+    <div id="during" hidden>
+      <p>الحالة: <span id="status">يتصل…</span></p>
+      <div class="row"><button id="mute">كتم المايك</button><button id="hang">إنهاء المكالمة</button></div>
+    </div>
+  </div>
+
+  <div class="card"><h2>بطاقتك: ماذا تقول (Your cue card)</h2><div id="cue" class="muted">Loading…</div></div>
+  <div class="card"><h2>المحادثة (live)</h2><div id="turns" class="muted">Starts when the customer answers.</div></div>
+</main>
+<script src="/static/vendor/livekit-client.umd.js"></script>
+<script>
+const P = new URLSearchParams(location.hash.slice(1));
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+let room = null, poll = null;
+
+async function cue() {
+  try {
+    const r = await fetch("/api/test/preview", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({scenario: P.get("scenario"), mode: P.get("listen") === "1" ? "simulated" : "agent"})});
+    const d = await r.json(), a = d.agent || "";
+    const hello = (a.match(/word for word, and nothing else: (.+)/) || [])[1] || "";
+    const lines = [...hello.matchAll(/«([^»]+)»/g)].map((m) => m[1]);
+    const offer = (a.match(/\n3\. ([\s\S]*?)\n4\. /) || [])[1] || "";
+    const close = (a.match(/end the call with exactly this sentence, and nothing after it: «([^»]+)»/) || [])[1] || "";
+    $("cue").classList.remove("muted");
+    $("cue").innerHTML =
+      `<p><b>1. الافتتاحية</b> (AI disclosure + recording + why you call):</p>${lines.map((l) => `<div class="say">${esc(l)}</div>`).join("")}
+       <p><b>2. اسأل لماذا</b>، سؤال واحد كل مرة: «وش اللي تغيّر؟» · «وش أكثر شي يعجبك في باقتك؟ ووش اللي ينقصك؟»</p>
+       <p><b>3. العرض</b> (from the system, exactly these numbers):</p><div class="say" dir="auto">${esc(offer.replace(/\s+/g, " "))}</div>
+       <p><b>4.</b> لا خصم أبد، وإذا قال لا: تقبّل على طول.</p>
+       <p><b>5. الختام:</b></p><div class="say">${esc(close)}</div>`;
+  } catch (e) { $("cue").textContent = "Could not load the cue card: " + e; }
+}
+
+async function turns() {
+  try {
+    const d = await (await fetch("/api/calls/" + P.get("call"))).json();
+    const t = d.turns || [];
+    if (t.length) $("turns").innerHTML = t.map((x) =>
+      `<div class="turn ${x.who === "agent" ? "agent" : "person"}" dir="auto"><small>${x.who === "agent" ? (LISTEN ? "المساعد (AI agent)" : "أنت (You)") : "العميل (AI customer)"}</small>${esc(x.text)}</div>`).join("");
+    if (d.status === "ended") { $("status").textContent = "انتهت المكالمة"; $("status").className = ""; clearInterval(poll); }
+  } catch (e) {}
+}
+
+const LISTEN = P.get("listen") === "1";
+if (LISTEN) {
+  document.querySelector("h1").textContent = "استمع: المساعد الآلي يكلّم عميلًا آليًا";
+  document.querySelector(".sub").textContent = "Listen only: the AI agent calls an AI customer. Your microphone stays off.";
+  $("go").textContent = "▶ استمع للمكالمة · Listen";
+  $("mute").hidden = true;
+  $("hang").textContent = "إغلاق الصوت · Stop listening";
+  document.querySelector("#pre .muted").textContent = "Press to hear both voices. The call starts on its own; you hear the phone ring.";
+  document.querySelectorAll(".card h2")[0].textContent = "ما سيقوله المساعد (the agent's script)";
+}
+$("go").onclick = async () => {
+  const LK = window.LivekitClient;
+  room = new LK.Room();
+  room.on(LK.RoomEvent.TrackSubscribed, (track) => { if (track.kind === "audio") document.body.appendChild(track.attach()); });
+  room.on(LK.RoomEvent.ParticipantConnected, () => { $("status").textContent = "العميل في المكالمة · live"; $("status").className = "live"; });
+  room.on(LK.RoomEvent.Disconnected, () => { $("status").textContent = "انتهت المكالمة"; $("status").className = ""; });
+  try {
+    await room.connect(P.get("url"), P.get("token"));
+    if (!LISTEN) await room.localParticipant.setMicrophoneEnabled(true);
+    await room.startAudio();
+  } catch (e) { $("pre").insertAdjacentHTML("beforeend", `<p style="color:var(--acc)">Could not join: ${esc(e)}. Run the script again for a fresh link (a link works for 15 minutes).</p>`); return; }
+  $("pre").hidden = true; $("during").hidden = false;
+  if (room.remoteParticipants.size) { $("status").textContent = "العميل في المكالمة · live"; $("status").className = "live"; }
+  poll = setInterval(turns, 1500);
+};
+$("hang").onclick = () => room && room.disconnect();
+$("mute").onclick = async () => {
+  const on = room.localParticipant.isMicrophoneEnabled;
+  await room.localParticipant.setMicrophoneEnabled(!on);
+  $("mute").textContent = on ? "شغّل المايك" : "كتم المايك";
+};
+if (!P.get("token")) $("pre").innerHTML = '<p>Start this page with <code>python -m scripts.be_the_agent</code> or <code>python -m scripts.listen_call</code>.</p>';
+cue();
+</script>
+</body>
+</html>

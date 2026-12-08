@@ -1,0 +1,4 @@
+-r requirements.txt
+livekit-agents>=1.8,<2
+livekit-plugins-google>=1.8,<2
+livekit-plugins-noise-cancellation>=0.3,<1
